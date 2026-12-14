@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>掃描照片自動分割工具（自動去白邊＋單邊微調版）</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script async src="https://docs.opencv.org/4.8.0/opencv.js" onload="onOpenCvReady()"></script>
+  <style>
+    :root { --bg: #0f172a; --panel: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #22c55e; --blue: #3b82f6; --danger: #ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; min-height: 100vh; }
+    header { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid #334155; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+    header h1 { margin: 0; font-size: 18px; }
+    #status { font-size: 13px; color: #fbbf24; }
+    .container { display: grid; grid-template-columns: 315px 1fr; gap: 16px; padding: 16px; flex: 1; }
+    @media (max-width: 900px) { .container { grid-template-columns: 1fr; } }
+    .sidebar { background: var(--panel); padding: 16px; border-radius: 10px; display: flex; flex-direction: column; gap: 11px; height: fit-content; }
+    .dropzone { border: 2px dashed #475569; border-radius: 8px; padding: 18px 12px; text-align: center; cursor: pointer; transition: 0.2s; background: #0f172a55; }
+    .dropzone.dragover { border-color: var(--blue); background: #1d4ed822; }
+    .dropzone p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+    .control { display: flex; flex-direction: column; gap: 4px; transition: opacity 0.2s; }
+    .control label { font-size: 13px; display: flex; justify-content: space-between; color: #e2e8f0; }
+    .control input[type="range"], .control select { width: 100%; accent-color: var(--blue); }
+    .control select { padding: 6px; border-radius: 6px; background: #0f172a; color: var(--text); border: 1px solid #475569; }
+    .checkbox-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #e2e8f0; background: #0f172a88; padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+    .checkbox-row input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+    .sub-control { background: #0f172a55; padding: 8px 10px; border-radius: 8px; margin-top: -5px; }
+    .btn { padding: 9px 12px; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px; transition: 0.15s; }
+    .btn-primary { background: var(--blue); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: #2563eb; }
+    .btn-success { background: var(--accent); color: #052e16; }
+    .btn-success:hover:not(:disabled) { background: #16a34a; color: #fff; }
+    .btn-secondary { background: #334155; color: #f8fafc; }
+    .btn-secondary:hover:not(:disabled) { background: #475569; }
+    .btn-danger { background: #7f1d1d; color: #fecaca; }
+    .btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .workspace { display: flex; flex-direction: column; gap: 16px; }
+    .preview-box { background: var(--panel); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+    .toolbar { width: 100%; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .toolbar-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .preview-hint { font-size: 12px; color: var(--muted); }
+    #previewCanvas { max-width: 100%; max-height: 62vh; border-radius: 6px; background: #020617; touch-action: none; }
+    .results-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+    .card { background: var(--panel); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; align-items: center; border: 1px solid #334155; }
+    .card img { width: 100%; height: 145px; object-fit: contain; background: #020617; border-radius: 4px; }
+    .card .meta { font-size: 12px; color: var(--muted); text-align: center; }
+    .card .badge { font-size: 11px; padding: 2px 7px; border-radius: 99px; background: #0f172a; color: #4ade80; border: 1px solid #166534; text-align: center; }
+    .card .badge.none { color: #94a3b8; border-color: #334155; }
+    .card-actions { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 2px; }
+    .card-actions button { flex: 1; padding: 5px 8px; font-size: 12px; }
+    .card-actions a { font-size: 12px; color: var(--blue); text-decoration: none; padding: 4px 6px; }
+    .tip { font-size: 12px; color: var(--muted); line-height: 1.5; background: #0f172a88; padding: 10px; border-radius: 6px; border-left: 3px solid var(--blue); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>掃描照片自動分割工具</h1>
+    <div id="status">正在載入 OpenCV.js 引擎與人臉模型...</div>
+  </header>
+
+  <div class="container">
+    <aside class="sidebar">
+      <div id="dropzone" class="dropzone">
+        <strong>點擊或拖曳掃描圖至此</strong>
+        <p>支援 JPG / PNG / WebP（全程本機運算）</p>
+        <input type="file" id="fileInput" accept="image/*" hidden />
+      </div>
+
+      <div class="control">
+        <label>偵測演算法</label>
+        <select id="modeSelect">
+          <option value="canny">Canny 邊緣 + 膨脹（白底／白邊老照片）</option>
+          <option value="thresh">亮度反差閾值（掃描時墊深色紙）</option>
+        </select>
+      </div>
+
+      <div class="control">
+        <label><span>邊緣靈敏度</span><span id="valSens">35</span></label>
+        <input type="range" id="sensSlider" min="10" max="150" value="35" />
+      </div>
+
+      <div class="control">
+        <label><span>膨脹修補 (補齊白邊斷裂)</span><span id="valDilate">4</span></label>
+        <input type="range" id="dilateSlider" min="1" max="15" value="4" />
+      </div>
+
+      <div class="control">
+        <label><span>分離貼近照片 (侵蝕強度)</span><span id="valSep">2</span></label>
+        <input type="range" id="sepSlider" min="0" max="15" value="2" />
+      </div>
+
+      <div class="control">
+        <label><span>忽略雜訊：最小面積 (%)</span><span id="valMinArea">3%</span></label>
+        <input type="range" id="minAreaSlider" min="1" max="20" value="3" />
+      </div>
+
+      <div class="control">
+        <label><span>裁切內縮 (白虛線內側裁切)</span><span id="valMargin">1.5%</span></label>
+        <input type="range" id="marginSlider" min="0" max="8" step="0.5" value="1.5" />
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="autoTrimWhiteCheck" checked />
+        <span>智慧切除四周殘留白邊</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="autoFaceCheck" checked />
+        <span>自動偵測人臉並轉正方向</span>
+      </label>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="autoEnhanceCheck" />
+        <span>自動增強老照片色彩與對比（褪色修復）</span>
+      </label>
+
+      <div class="control sub-control" id="enhanceStrengthControl" style="opacity: 0.45;">
+        <label><span>褪色修復強度</span><span id="valEnhance">80%</span></label>
+        <input type="range" id="enhanceStrengthSlider" min="0" max="100" step="5" value="80" disabled />
+      </div>
+
+      <button id="cropBtn" class="btn btn-primary" disabled>1. 產生裁切預覽</button>
+      <button id="zipBtn" class="btn btn-success" disabled>2. 打包下載全部 (ZIP)</button>
+
+      <div class="tip">
+        <strong>去白邊與手動微調：</strong><br />
+        • <b>白色虛線</b>：代表內縮後的實際裁切範圍。<br />
+        • <b>單邊微調</b>：拖曳綠框四邊中點的白色短條。<br />
+        • <b>四角縮放／移動／旋轉</b>：拖曳角點、框內或頂端藍點。
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <div class="preview-box">
+        <div class="toolbar">
+          <div class="preview-hint" id="previewHint">請先載入掃描圖。偵測後可直接拖曳調整綠框。</div>
+          <div class="toolbar-actions">
+            <button id="addBoxBtn" class="btn btn-secondary" disabled>＋ 新增綠框</button>
+            <button id="toggleBoxBtn" class="btn btn-secondary" disabled>停用／啟用</button>
+            <button id="deleteBoxBtn" class="btn btn-danger" disabled>刪除選取框</button>
+          </div>
+        </div>
+        <canvas id="previewCanvas"></canvas>
+      </div>
+      <div id="resultsGrid" class="results-grid"></div>
+    </main>
+  </div>
+
+  <script>
+    let cvReady = false;
+    let faceReady = false;
+    let faceClassifier = null;
+
+    let origImage = null;
+    let origFileName = "scan";
+    let scaleRatio = 1;
+    let detectedBoxes = [];
+    let selectedIdx = -1;
+    let croppedItems = [];
+    let dragState = null;
+
+    const statusEl = document.getElementById("status");
+    const dropzone = document.getElementById("dropzone");
+    const fileInput = document.getElementById("fileInput");
+    const previewCanvas = document.getElementById("previewCanvas");
+    const ctx = previewCanvas.getContext("2d");
+    const previewHint = document.getElementById("previewHint");
+    const resultsGrid = document.getElementById("resultsGrid");
+    const cropBtn = document.getElementById("cropBtn");
+    const zipBtn = document.getElementById("zipBtn");
+    const addBoxBtn = document.getElementById("addBoxBtn");
+    const toggleBoxBtn = document.getElementById("toggleBoxBtn");
+    const deleteBoxBtn = document.getElementById("deleteBoxBtn");
+    const autoTrimWhiteCheck = document.getElementById("autoTrimWhiteCheck");
+    const autoFaceCheck = document.getElementById("autoFaceCheck");
+    const autoEnhanceCheck = document.getElementById("autoEnhanceCheck");
+    const enhanceStrengthControl = document.getElementById("enhanceStrengthControl");
+    const enhanceStrengthSlider = document.getElementById("enhanceStrengthSlider");
+    const valEnhance = document.getElementById("valEnhance");
+    const marginSlider = document.getElementById("marginSlider");
+
+    const detectControls = ["modeSelect", "sensSlider", "dilateSlider", "sepSlider", "minAreaSlider"];
+
+    detectControls.forEach(id => {
+      document.getElementById(id).addEventListener("input", () => {
+        document.getElementById("valSens").textContent = document.getElementById("sensSlider").value;
+        document.getElementById("valDilate").textContent = document.getElementById("dilateSlider").value;
+        document.getElementById("valSep").textContent = document.getElementById("sepSlider").value;
+        document.getElementById("valMinArea").textContent = document.getElementById("minAreaSlider").value + "%";
+        if (origImage && cvReady) detectPhotos();
+      });
+    });
+
+    marginSlider.addEventListener("input", () => {
+      document.getElementById("valMargin").textContent = marginSlider.value + "%";
+      if (origImage) drawPreview();
+    });
+
+    autoEnhanceCheck.addEventListener("change", () => {
+      const enabled = autoEnhanceCheck.checked;
+      enhanceStrengthSlider.disabled = !enabled;
+      enhanceStrengthControl.style.opacity = enabled ? "1" : "0.45";
+    });
+
+    enhanceStrengthSlider.addEventListener("input", () => {
+      valEnhance.textContent = enhanceStrengthSlider.value + "%";
+    });
+
+    function onOpenCvReady() {
+      cv["onRuntimeInitialized"] = async () => {
+        cvReady = true;
+        statusEl.textContent = "OpenCV.js 就緒，正在載入人臉方向模型...";
+        await loadFaceCascade();
+      };
+    }
+
+    async function loadFaceCascade() {
+      const url = "https://cdn.jsdelivr.net/gh/opencv/opencv@4.8.0/data/haarcascades/haarcascade_frontalface_default.xml";
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("無法下載模型");
+        const buf = await res.arrayBuffer();
+        const data = new Uint8Array(buf);
+        cv.FS_createDataFile("/", "haarcascade_frontalface_default.xml", data, true, false, false);
+        faceClassifier = new cv.CascadeClassifier();
+        faceClassifier.load("haarcascade_frontalface_default.xml");
+        faceReady = true;
+        statusEl.textContent = "引擎與人臉方向模型已就緒（完全本機運算）";
+        statusEl.style.color = "#4ade80";
+      } catch (err) {
+        console.warn("人臉模型載入失敗:", err);
+        statusEl.textContent = "OpenCV.js 就緒（人臉模型載入失敗，仍可手動旋轉）";
+        statusEl.style.color = "#fbbf24";
+      }
+    }
+
+    // 智慧偵測並切除四周殘留的白邊／掃描底色（單邊最多切除 6% 保護畫面）
+    function autoTrimWhiteBorders(canvas) {
+      const w = canvas.width;
+      const h = canvas.height;
+      if (w < 40 || h < 40) return { canvas, trimmed: false };
+
+      const c = canvas.getContext("2d", { willReadFrequently: true });
+      const data = c.getImageData(0, 0, w, h).data;
+
+      function isWhitePixel(idx) {
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+        const minC = Math.min(r, g, b);
+        const maxC = Math.max(r, g, b);
+        return minC >= 225 && (maxC - minC) <= 24;
+      }
+
+      function isWhiteRow(y) {
+        let whiteCount = 0, total = 0;
+        const step = Math.max(1, Math.floor(w / 200));
+        for (let x = 0; x < w; x += step) {
+          if (isWhitePixel((y * w + x) * 4)) whiteCount++;
+          total++;
+        }
+        return whiteCount / total >= 0.85;
+      }
+
+      function isWhiteCol(x) {
+        let whiteCount = 0, total = 0;
+        const step = Math.max(1, Math.floor(h / 200));
+        for (let y = 0; y < h; y += step) {
+          if (isWhitePixel((y * w + x) * 4)) whiteCount++;
+          total++;
+        }
+        return whiteCount / total >= 0.85;
+      }
+
+      const maxTrimY = Math.floor(h * 0.06);
+      const maxTrimX = Math.floor(w * 0.06);
+
+      let top = 0;
+      while (top < maxTrimY && isWhiteRow(top)) top++;
+
+      let bottom = h - 1;
+      while (bottom > h - 1 - maxTrimY && isWhiteRow(bottom)) bottom--;
+
+      let left = 0;
+      while (left < maxTrimX && isWhiteCol(left)) left++;
+
+      let right = w - 1;
+      while (right > w - 1 - maxTrimX && isWhiteCol(right)) right--;
+
+      // 若有偵測到白邊，額外內縮 2px 消除抗鋸齒白暈
+      if (top > 0) top = Math.min(maxTrimY, top + 2);
+      if (bottom < h - 1) bottom = Math.max(h - 1 - maxTrimY, bottom - 2);
+      if (left > 0) left = Math.min(maxTrimX, left + 2);
+      if (right < w - 1) right = Math.max(w - 1 - maxTrimX, right - 2);
+
+      const newW = right - left + 1;
+      const newH = bottom - top + 1;
+      if (newW === w && newH === h) return { canvas, trimmed: false };
+      if (newW < 20 || newH < 20) return { canvas, trimmed: false };
+
+      const trimmedCanvas = document.createElement("canvas");
+      trimmedCanvas.width = newW;
+      trimmedCanvas.height = newH;
+      trimmedCanvas.getContext("2d").drawImage(canvas, left, top, newW, newH, 0, 0, newW, newH);
+      return { canvas: trimmedCanvas, trimmed: true };
+    }
+
+    function enhanceCanvas(canvas, blend = 0.8) {
+      if (blend <= 0) return;
+      const c = canvas.getContext("2d", { willReadFrequently: true });
+      const imgData = c.getImageData(0, 0, canvas.width, canvas.height);
+      const data = imgData.data;
+      const totalPixels = canvas.width * canvas.height;
+      if (totalPixels === 0) return;
+
+      const stridePixels = Math.max(1, Math.floor(totalPixels / 100000));
+      const strideBytes = stridePixels * 4;
+      const histR = new Uint32Array(256);
+      const histG = new Uint32Array(256);
+      const histB = new Uint32Array(256);
+      let sampledCount = 0;
+
+      for (let i = 0; i < data.length; i += strideBytes) {
+        histR[data[i]]++;
+        histG[data[i + 1]]++;
+        histB[data[i + 2]]++;
+        sampledCount++;
+      }
+
+      const clipLow = Math.floor(sampledCount * 0.01);
+      const clipHigh = Math.floor(sampledCount * 0.99);
+
+      function findBounds(hist) {
+        let low = 0, high = 255, acc = 0;
+        for (let v = 0; v < 256; v++) {
+          acc += hist[v];
+          if (acc >= clipLow) { low = v; break; }
+        }
+        acc = 0;
+        for (let v = 0; v < 256; v++) {
+          acc += hist[v];
+          if (acc >= clipHigh) { high = v; break; }
+        }
+        if (high <= low) { low = 0; high = 255; }
+        return [low, high];
+      }
+
+      const [rMin, rMax] = findBounds(histR);
+      const [gMin, gMax] = findBounds(histG);
+      const [bMin, bMax] = findBounds(histB);
+
+      const lutR = new Uint8Array(256);
+      const lutG = new Uint8Array(256);
+      const lutB = new Uint8Array(256);
+
+      for (let v = 0; v < 256; v++) {
+        const sr = Math.min(255, Math.max(0, ((v - rMin) * 255) / (rMax - rMin)));
+        const sg = Math.min(255, Math.max(0, ((v - gMin) * 255) / (gMax - gMin)));
+        const sb = Math.min(255, Math.max(0, ((v - bMin) * 255) / (bMax - bMin)));
+        lutR[v] = Math.round(v * (1 - blend) + sr * blend);
+        lutG[v] = Math.round(v * (1 - blend) + sg * blend);
+        lutB[v] = Math.round(v * (1 - blend) + sb * blend);
+      }
+
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = lutR[data[i]];
+        data[i + 1] = lutG[data[i + 1]];
+        data[i + 2] = lutB[data[i + 2]];
+      }
+      c.putImageData(imgData, 0, 0);
+    }
+
+    function detectBestOrientationFromCanvas(canvas) {
+      if (!faceReady || !faceClassifier) return { angle: 0, faces: 0 };
+      let roiMat = cv.imread(canvas);
+      const maxDim = 420;
+      const scale = Math.min(1, maxDim / Math.max(roiMat.cols, roiMat.rows));
+      let small = new cv.Mat();
+      cv.resize(roiMat, small, new cv.Size(Math.max(1, Math.round(roiMat.cols * scale)), Math.max(1, Math.round(roiMat.rows * scale))), 0, 0, cv.INTER_AREA);
+      roiMat.delete();
+
+      let gray = new cv.Mat();
+      cv.cvtColor(small, gray, cv.COLOR_RGBA2GRAY);
+      cv.equalizeHist(gray, gray);
+      small.delete();
+
+      const candidates = [
+        { angle: 0, rotCode: null },
+        { angle: 90, rotCode: cv.ROTATE_90_CLOCKWISE },
+        { angle: 180, rotCode: cv.ROTATE_180 },
+        { angle: 270, rotCode: cv.ROTATE_90_COUNTERCLOCKWISE }
+      ];
+
+      let bestAngle = 0;
+      let bestScore = 0;
+      let bestFaces = 0;
+
+      for (const cand of candidates) {
+        let testMat = new cv.Mat();
+        if (cand.rotCode === null) gray.copyTo(testMat);
+        else cv.rotate(gray, testMat, cand.rotCode);
+
+        let faces = new cv.RectVector();
+        faceClassifier.detectMultiScale(testMat, faces, 1.1, 3, 0, new cv.Size(24, 24));
+
+        const count = faces.size();
+        if (count > 0) {
+          let totalArea = 0;
+          for (let i = 0; i < count; i++) {
+            const f = faces.get(i);
+            totalArea += f.width * f.height;
+          }
+          const score = count * 1000000 + totalArea;
+          if (score > bestScore) {
+            bestScore = score;
+            bestAngle = cand.angle;
+            bestFaces = count;
+          }
+        }
+        faces.delete();
+        testMat.delete();
+      }
+
+      gray.delete();
+      return { angle: bestAngle, faces: bestFaces };
+    }
+
+    function rotateCanvasClockwise(srcCanvas, degrees) {
+      if (degrees === 0) return srcCanvas;
+      const dst = document.createElement("canvas");
+      const swap = degrees === 90 || degrees === 270;
+      dst.width = swap ? srcCanvas.height : srcCanvas.width;
+      dst.height = swap ? srcCanvas.width : srcCanvas.height;
+      const dCtx = dst.getContext("2d");
+      dCtx.translate(dst.width / 2, dst.height / 2);
+      dCtx.rotate((degrees * Math.PI) / 180);
+      dCtx.drawImage(srcCanvas, -srcCanvas.width / 2, -srcCanvas.height / 2);
+      return dst;
+    }
+
+    dropzone.addEventListener("click", () => fileInput.click());
+    dropzone.addEventListener("dragover", e => { e.preventDefault(); dropzone.classList.add("dragover"); });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+    dropzone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+      if (e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]);
+    });
+    fileInput.addEventListener("change", e => {
+      if (e.target.files.length) loadFile(e.target.files[0]);
+    });
+
+    function loadFile(file) {
+      if (!cvReady) { alert("OpenCV.js 還在載入中，請稍候 2 秒再試。"); return; }
+      origFileName = file.name.replace(/\.[^/.]+$/, "");
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const img = new Image();
+        img.onload = () => {
+          origImage = img;
+          resultsGrid.innerHTML = "";
+          croppedItems.forEach(item => URL.revokeObjectURL(item.url));
+          croppedItems = [];
+          zipBtn.disabled = true;
+          addBoxBtn.disabled = false;
+          detectPhotos();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function detectPhotos() {
+      const maxDim = 1000;
+      scaleRatio = Math.min(1, maxDim / Math.max(origImage.width, origImage.height));
+      const pw = Math.round(origImage.width * scaleRatio);
+      const ph = Math.round(origImage.height * scaleRatio);
+
+      previewCanvas.width = pw;
+      previewCanvas.height = ph;
+      ctx.drawImage(origImage, 0, 0, pw, ph);
+
+      const mode = document.getElementById("modeSelect").value;
+      const sens = parseInt(document.getElementById("sensSlider").value, 10);
+      const dilateSize = parseInt(document.getElementById("dilateSlider").value, 10);
+      const sepLevel = parseInt(document.getElementById("sepSlider").value, 10);
+      const minAreaPct = parseFloat(document.getElementById("minAreaSlider").value) / 100;
+
+      let src = cv.imread(previewCanvas);
+      let gray = new cv.Mat();
+      let blurred = new cv.Mat();
+      let mask = new cv.Mat();
+
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
+
+      if (mode === "canny") {
+        cv.Canny(blurred, mask, sens, sens * 2.5);
+        let kDilate = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(dilateSize * 2 + 1, dilateSize * 2 + 1));
+        cv.dilate(mask, mask, kDilate);
+        cv.morphologyEx(mask, mask, cv.MORPH_CLOSE, kDilate);
+        kDilate.delete();
+
+        let fillContours = new cv.MatVector();
+        let fillHier = new cv.Mat();
+        cv.findContours(mask, fillContours, fillHier, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+        cv.drawContours(mask, fillContours, -1, new cv.Scalar(255), -1);
+        fillContours.delete();
+        fillHier.delete();
+      } else {
+        let threshVal = 255 - sens;
+        cv.threshold(blurred, mask, threshVal, 255, cv.THRESH_BINARY_INV);
+        let kClose = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(dilateSize * 2 + 1, dilateSize * 2 + 1));
+        cv.morphologyEx(mask, mask, cv.MORPH_CLOSE, kClose);
+        kClose.delete();
+      }
+
+      if (sepLevel > 0) {
+        let kErode = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(sepLevel * 2 + 1, sepLevel * 2 + 1));
+        cv.erode(mask, mask, kErode);
+        kErode.delete();
+      }
+
+      let contours = new cv.MatVector();
+      let hierarchy = new cv.Mat();
+      cv.findContours(mask, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+      const totalArea = pw * ph;
+      detectedBoxes = [];
+
+      for (let i = 0; i < contours.size(); i++) {
+        let cnt = contours.get(i);
+        let area = cv.contourArea(cnt);
+        if (area >= totalArea * minAreaPct && area <= totalArea * 0.95) {
+          let rect = cv.minAreaRect(cnt);
+          // 扣回膨脹修補外擴的邊界，讓綠框緊貼照片邊緣
+          let pad = sepLevel * 2 - Math.round(dilateSize * 1.2);
+          let w = Math.max(24, rect.size.width + pad);
+          let h = Math.max(24, rect.size.height + pad);
+          let angle = rect.angle;
+          if (angle > 45) {
+            angle -= 90;
+            [w, h] = [h, w];
+          } else if (angle < -45) {
+            angle += 90;
+            [w, h] = [h, w];
+          }
+          detectedBoxes.push({ cx: rect.center.x, cy: rect.center.y, w, h, angle, enabled: true });
+        }
+        cnt.delete();
+      }
+
+      detectedBoxes.sort((a, b) => (Math.abs(a.cy - b.cy) > 50 ? a.cy - b.cy : a.cx - b.cx));
+      src.delete(); gray.delete(); blurred.delete(); mask.delete(); contours.delete(); hierarchy.delete();
+
+      selectedIdx = detectedBoxes.length > 0 ? 0 : -1;
+      updateToolbarButtons();
+      drawPreview();
+    }
+
+    function localToWorld(box, lx, ly) {
+      const rad = (box.angle * Math.PI) / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      return { x: box.cx + lx * cos - ly * sin, y: box.cy + lx * sin + ly * cos };
+    }
+
+    function worldToLocal(box, wx, wy) {
+      const dx = wx - box.cx, dy = wy - box.cy;
+      const rad = (-box.angle * Math.PI) / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      return { x: dx * cos - dy * sin, y: dx * sin + dy * cos };
+    }
+
+    function getCanvasPos(e) {
+      const rect = previewCanvas.getBoundingClientRect();
+      return {
+        x: (e.clientX - rect.left) * (previewCanvas.width / rect.width),
+        y: (e.clientY - rect.top) * (previewCanvas.height / rect.height)
+      };
+    }
+
+    function updateToolbarButtons() {
+      const hasSel = selectedIdx >= 0 && selectedIdx < detectedBoxes.length;
+      toggleBoxBtn.disabled = !hasSel;
+      deleteBoxBtn.disabled = !hasSel;
+      cropBtn.disabled = detectedBoxes.filter(b => b.enabled).length === 0;
+    }
+
+    function drawPreview() {
+      if (!origImage) return;
+      ctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+      ctx.drawImage(origImage, 0, 0, previewCanvas.width, previewCanvas.height);
+
+      const marginPct = parseFloat(marginSlider.value) / 100;
+      let activeCount = 0;
+
+      detectedBoxes.forEach((box, idx) => {
+        if (box.enabled) activeCount++;
+        const isSel = idx === selectedIdx;
+
+        ctx.save();
+        ctx.translate(box.cx, box.cy);
+        ctx.rotate((box.angle * Math.PI) / 180);
+
+        ctx.lineWidth = isSel ? 3 : 2.5;
+        ctx.strokeStyle = box.enabled ? (isSel ? "#4ade80" : "#22c55e") : "#ef4444";
+        ctx.setLineDash(box.enabled ? [] : [8, 6]);
+        ctx.strokeRect(-box.w / 2, -box.h / 2, box.w, box.h);
+
+        // 白色虛線標示內縮後的實際裁切範圍
+        if (box.enabled && marginPct > 0) {
+          const iw = box.w * (1 - marginPct * 2);
+          const ih = box.h * (1 - marginPct * 2);
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(-iw / 2, -ih / 2, iw, ih);
+        }
+
+        if (isSel) {
+          ctx.fillStyle = box.enabled ? "rgba(34, 197, 94, 0.1)" : "rgba(239, 68, 68, 0.1)";
+          ctx.fillRect(-box.w / 2, -box.h / 2, box.w, box.h);
+        }
+
+        ctx.setLineDash([]);
+        ctx.fillStyle = box.enabled ? "#22c55e" : "#ef4444";
+        ctx.fillRect(-box.w / 2, -box.h / 2, 34, 22);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 13px sans-serif";
+        ctx.fillText(`#${idx + 1}`, -box.w / 2 + 6, -box.h / 2 + 16);
+
+        if (isSel) {
+          ctx.fillStyle = "#ffffff";
+          ctx.strokeStyle = "#0f172a";
+          ctx.lineWidth = 2;
+
+          // 四個角點
+          const corners = [
+            [-box.w / 2, -box.h / 2], [box.w / 2, -box.h / 2],
+            [box.w / 2, box.h / 2],   [-box.w / 2, box.h / 2]
+          ];
+          corners.forEach(([cx, cy]) => {
+            ctx.fillRect(cx - 5, cy - 5, 10, 10);
+            ctx.strokeRect(cx - 5, cy - 5, 10, 10);
+          });
+
+          // 四邊中點（單邊推拉微調）
+          ctx.fillRect(-8, -box.h / 2 - 4, 16, 8);
+          ctx.strokeRect(-8, -box.h / 2 - 4, 16, 8);
+          ctx.fillRect(-8, box.h / 2 - 4, 16, 8);
+          ctx.strokeRect(-8, box.h / 2 - 4, 16, 8);
+          ctx.fillRect(-box.w / 2 - 4, -8, 8, 16);
+          ctx.strokeRect(-box.w / 2 - 4, -8, 8, 16);
+          ctx.fillRect(box.w / 2 - 4, -8, 8, 16);
+          ctx.strokeRect(box.w / 2 - 4, -8, 8, 16);
+
+          // 旋轉控制桿
+          ctx.beginPath();
+          ctx.moveTo(0, -box.h / 2);
+          ctx.lineTo(0, -box.h / 2 - 26);
+          ctx.strokeStyle = "#3b82f6";
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(0, -box.h / 2 - 26, 7, 0, Math.PI * 2);
+          ctx.fillStyle = "#3b82f6";
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        ctx.restore();
+      });
+
+      previewHint.textContent = `共 ${detectedBoxes.length} 個框（啟用 ${activeCount} 張）。可拖曳四角縮放或四邊中點單邊微調。`;
+    }
+
+    previewCanvas.addEventListener("pointerdown", e => {
+      if (!origImage) return;
+      const pos = getCanvasPos(e);
+      previewCanvas.setPointerCapture(e.pointerId);
+
+      if (selectedIdx >= 0 && selectedIdx < detectedBoxes.length) {
+        const b = detectedBoxes[selectedIdx];
+
+        // 1. 旋轉點
+        const rotHandle = localToWorld(b, 0, -b.h / 2 - 26);
+        if (Math.hypot(pos.x - rotHandle.x, pos.y - rotHandle.y) <= 14) {
+          dragState = { type: "rotate", boxIdx: selectedIdx };
+          return;
+        }
+
+        // 2. 四角縮放點
+        const corners = [{ sx: -1, sy: -1 }, { sx: 1, sy: -1 }, { sx: 1, sy: 1 }, { sx: -1, sy: 1 }];
+        for (const c of corners) {
+          const pt = localToWorld(b, c.sx * b.w / 2, c.sy * b.h / 2);
+          if (Math.hypot(pos.x - pt.x, pos.y - pt.y) <= 13) {
+            const oppWorld = localToWorld(b, -c.sx * b.w / 2, -c.sy * b.h / 2);
+            dragState = { type: "resize", boxIdx: selectedIdx, cornerSx: c.sx, cornerSy: c.sy, oppWorld };
+            return;
+          }
+        }
+
+        // 3. 四邊中點（單邊推拉）
+        const edges = [
+          { axis: "y", sign: -1, lx: 0, ly: -b.h / 2, ox: 0, oy: b.h / 2 },
+          { axis: "y", sign: 1,  lx: 0, ly: b.h / 2,  ox: 0, oy: -b.h / 2 },
+          { axis: "x", sign: -1, lx: -b.w / 2, ly: 0, ox: b.w / 2, oy: 0 },
+          { axis: "x", sign: 1,  lx: b.w / 2,  ly: 0, ox: -b.w / 2, oy: 0 }
+        ];
+        for (const ed of edges) {
+          const pt = localToWorld(b, ed.lx, ed.ly);
+          if (Math.hypot(pos.x - pt.x, pos.y - pt.y) <= 13) {
+            const oppWorld = localToWorld(b, ed.ox, ed.oy);
+            dragState = { type: "resize-edge", boxIdx: selectedIdx, axis: ed.axis, sign: ed.sign, oppWorld };
+            return;
+          }
+        }
+      }
+
+      // 4. 點擊框內部選取與移動
+      let hitIdx = -1;
+      for (let i = detectedBoxes.length - 1; i >= 0; i--) {
+        const b = detectedBoxes[i];
+        const loc = worldToLocal(b, pos.x, pos.y);
+        if (Math.abs(loc.x) <= b.w / 2 && Math.abs(loc.y) <= b.h / 2) {
+          hitIdx = i;
+          break;
+        }
+      }
+
+      selectedIdx = hitIdx;
+      updateToolbarButtons();
+      drawPreview();
+
+      if (hitIdx >= 0) {
+        const b = detectedBoxes[hitIdx];
+        dragState = { type: "move", boxIdx: hitIdx, startMouse: pos, startCx: b.cx, startCy: b.cy };
+      }
+    });
+
+    previewCanvas.addEventListener("pointermove", e => {
+      if (!dragState) return;
+      const pos = getCanvasPos(e);
+      const b = detectedBoxes[dragState.boxIdx];
+
+      if (dragState.type === "move") {
+        b.cx = dragState.startCx + (pos.x - dragState.startMouse.x);
+        b.cy = dragState.startCy + (pos.y - dragState.startMouse.y);
+      } else if (dragState.type === "rotate") {
+        b.angle = (Math.atan2(pos.y - b.cy, pos.x - b.cx) * 180) / Math.PI + 90;
+      } else if (dragState.type === "resize") {
+        const rad = (b.angle * Math.PI) / 180;
+        const cos = Math.cos(rad), sin = Math.sin(rad);
+        const vx = pos.x - dragState.oppWorld.x;
+        const vy = pos.y - dragState.oppWorld.y;
+        const projX = vx * cos + vy * sin;
+        const projY = -vx * sin + vy * cos;
+        const newW = Math.max(24, dragState.cornerSx * projX);
+        const newH = Math.max(24, dragState.cornerSy * projY);
+        b.w = newW;
+        b.h = newH;
+        const dxLocal = (dragState.cornerSx * newW) / 2;
+        const dyLocal = (dragState.cornerSy * newH) / 2;
+        b.cx = dragState.oppWorld.x + dxLocal * cos - dyLocal * sin;
+        b.cy = dragState.oppWorld.y + dxLocal * sin + dyLocal * cos;
+      } else if (dragState.type === "resize-edge") {
+        const rad = (b.angle * Math.PI) / 180;
+        const cos = Math.cos(rad), sin = Math.sin(rad);
+        const vx = pos.x - dragState.oppWorld.x;
+        const vy = pos.y - dragState.oppWorld.y;
+        if (dragState.axis === "x") {
+          const projX = vx * cos + vy * sin;
+          const newW = Math.max(24, dragState.sign * projX);
+          b.w = newW;
+          const half = (dragState.sign * newW) / 2;
+          b.cx = dragState.oppWorld.x + half * cos;
+          b.cy = dragState.oppWorld.y + half * sin;
+        } else {
+          const projY = -vx * sin + vy * cos;
+          const newH = Math.max(24, dragState.sign * projY);
+          b.h = newH;
+          const half = (dragState.sign * newH) / 2;
+          b.cx = dragState.oppWorld.x - half * sin;
+          b.cy = dragState.oppWorld.y + half * cos;
+        }
+      }
+      drawPreview();
+    });
+
+    previewCanvas.addEventListener("pointerup", () => { dragState = null; });
+    previewCanvas.addEventListener("pointercancel", () => { dragState = null; });
+
+    addBoxBtn.addEventListener("click", () => {
+      if (!origImage) return;
+      detectedBoxes.push({
+        cx: previewCanvas.width / 2, cy: previewCanvas.height / 2,
+        w: previewCanvas.width * 0.35, h: previewCanvas.height * 0.35,
+        angle: 0, enabled: true
+      });
+      selectedIdx = detectedBoxes.length - 1;
+      updateToolbarButtons();
+      drawPreview();
+    });
+
+    toggleBoxBtn.addEventListener("click", () => {
+      if (selectedIdx < 0) return;
+      detectedBoxes[selectedIdx].enabled = !detectedBoxes[selectedIdx].enabled;
+      updateToolbarButtons();
+      drawPreview();
+    });
+
+    deleteBoxBtn.addEventListener("click", () => {
+      if (selectedIdx < 0) return;
+      detectedBoxes.splice(selectedIdx, 1);
+      selectedIdx = detectedBoxes.length > 0 ? Math.min(selectedIdx, detectedBoxes.length - 1) : -1;
+      updateToolbarButtons();
+      drawPreview();
+    });
+
+    async function rotateResultCard(idx, imgEl, metaEl, linkEl) {
+      const item = croppedItems[idx];
+      const rotCanvas = rotateCanvasClockwise(item.canvas, 90);
+      const newBlob = await new Promise(res => rotCanvas.toBlob(res, "image/jpeg", 0.95));
+      URL.revokeObjectURL(item.url);
+      const newUrl = URL.createObjectURL(newBlob);
+
+      item.canvas = rotCanvas;
+      item.blob = newBlob;
+      item.url = newUrl;
+      item.cw = rotCanvas.width;
+      item.ch = rotCanvas.height;
+
+      imgEl.src = newUrl;
+      linkEl.href = newUrl;
+      metaEl.textContent = `${item.name} (${item.cw}×${item.ch})`;
+    }
+
+    cropBtn.addEventListener("click", async () => {
+      const enabledBoxes = detectedBoxes.filter(b => b.enabled);
+      if (!enabledBoxes.length) return;
+
+      cropBtn.disabled = true;
+      zipBtn.disabled = true;
+      resultsGrid.innerHTML = "";
+      croppedItems.forEach(item => URL.revokeObjectURL(item.url));
+      croppedItems = [];
+
+      try {
+        const marginPct = parseFloat(marginSlider.value) / 100;
+        const doTrimWhite = autoTrimWhiteCheck.checked;
+        const doAutoFace = autoFaceCheck.checked && faceReady;
+        const doEnhance = autoEnhanceCheck.checked;
+        const enhanceStrength = parseInt(enhanceStrengthSlider.value, 10);
+
+        for (let i = 0; i < enabledBoxes.length; i++) {
+          cropBtn.textContent = `處理中 (${i + 1}/${enabledBoxes.length})...`;
+          await new Promise(r => setTimeout(r, 15));
+
+          const b = enabledBoxes[i];
+          const cx = b.cx / scaleRatio;
+          const cy = b.cy / scaleRatio;
+          const w = Math.max(10, Math.round((b.w / scaleRatio) * (1 - marginPct * 2)));
+          const h = Math.max(10, Math.round((b.h / scaleRatio) * (1 - marginPct * 2)));
+
+          let outCanvas = document.createElement("canvas");
+          outCanvas.width = w;
+          outCanvas.height = h;
+          const oCtx = outCanvas.getContext("2d");
+          oCtx.fillStyle = "#ffffff";
+          oCtx.fillRect(0, 0, w, h);
+          oCtx.translate(w / 2, h / 2);
+          oCtx.rotate((-b.angle * Math.PI) / 180);
+          oCtx.drawImage(origImage, -cx, -cy);
+
+          let statusTags = [];
+          let hasHighlight = false;
+
+          if (doTrimWhite) {
+            const trimRes = autoTrimWhiteBorders(outCanvas);
+            outCanvas = trimRes.canvas;
+            if (trimRes.trimmed) {
+              statusTags.push("已去白邊");
+              hasHighlight = true;
+            }
+          }
+
+          if (doAutoFace) {
+            const orient = detectBestOrientationFromCanvas(outCanvas);
+            if (orient.faces > 0) {
+              if (orient.angle !== 0) {
+                outCanvas = rotateCanvasClockwise(outCanvas, orient.angle);
+                statusTags.push(`已轉正 ${orient.angle}°`);
+              } else {
+                statusTags.push(`方向正確(${orient.faces}人)`);
+              }
+              hasHighlight = true;
+            }
+          }
+
+          if (doEnhance && enhanceStrength > 0) {
+            enhanceCanvas(outCanvas, enhanceStrength / 100);
+            statusTags.push(`色彩修復 ${enhanceStrength}%`);
+            hasHighlight = true;
+          }
+
+          const finalW = outCanvas.width;
+          const finalH = outCanvas.height;
+          const blob = await new Promise(res => outCanvas.toBlob(res, "image/jpeg", 0.95));
+          const url = URL.createObjectURL(blob);
+          const name = `${origFileName}_${String(i + 1).padStart(2, "0")}.jpg`;
+          const itemIdx = croppedItems.length;
+          croppedItems.push({ name, canvas: outCanvas, blob, url, cw: finalW, ch: finalH });
+
+          const card = document.createElement("div");
+          card.className = "card";
+
+          const imgEl = document.createElement("img");
+          imgEl.src = url;
+
+          const badgeEl = document.createElement("div");
+          badgeEl.className = hasHighlight ? "badge" : "badge none";
+          badgeEl.textContent = statusTags.length ? statusTags.join(" · ") : "已依框線裁切";
+
+          const metaEl = document.createElement("div");
+          metaEl.className = "meta";
+          metaEl.textContent = `${name} (${finalW}×${finalH})`;
+
+          const actionsEl = document.createElement("div");
+          actionsEl.className = "card-actions";
+
+          const rotBtn = document.createElement("button");
+          rotBtn.className = "btn btn-secondary";
+          rotBtn.textContent = "↻ 轉 90°";
+
+          const dlLink = document.createElement("a");
+          dlLink.href = url;
+          dlLink.download = name;
+          dlLink.textContent = "下載";
+
+          rotBtn.addEventListener("click", () => rotateResultCard(itemIdx, imgEl, metaEl, dlLink));
+
+          actionsEl.appendChild(rotBtn);
+          actionsEl.appendChild(dlLink);
+          card.appendChild(imgEl);
+          card.appendChild(badgeEl);
+          card.appendChild(metaEl);
+          card.appendChild(actionsEl);
+          resultsGrid.appendChild(card);
+        }
+      } catch (err) {
+        console.error("處理失敗:", err);
+        alert("處理過程發生錯誤：\n" + err.message);
+      } finally {
+        cropBtn.disabled = false;
+        cropBtn.textContent = "1. 產生裁切預覽";
+        zipBtn.disabled = croppedItems.length === 0;
+      }
+    });
+
+    zipBtn.addEventListener("click", async () => {
+      if (!croppedItems.length) return;
+      const zip = new JSZip();
+      croppedItems.forEach(item => zip.file(item.name, item.blob));
+      const content = await zip.generateAsync({ type: "blob" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(content);
+      a.download = `${origFileName}_cropped.zip`;
+      a.click();
+    });
+  </script>
+</body>
+</html>
